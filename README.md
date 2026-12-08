@@ -13,6 +13,8 @@ guest customization, CPU, memory, disks and NICs, tags, VM power, the
 guest's addresses, and running programs in the guest. A standalone ESXi™ host
 serves only the SOAP API and is not supported.
 
+This deck is part of [Deckyard](https://github.com/deckyard), community decks for [Jennifer](https://jennifer-lang.dev/).
+
 **Infrastructure as Code (IaC).** VMs, their hardware, guest customization
 and tags can be provisioned from a Jennifer program kept in version control
 and reviewed like any other code. The create, clone and deploy verbs are not
