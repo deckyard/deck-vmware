@@ -44,7 +44,7 @@ Every error of kind `"vmware"`.
 |---|---|
 | `url as string` | `https://host`, no trailing slash |
 | `session as string` | session id from `login`; `""` for none |
-| `tls as http.TlsOptions` | certificate checking |
+| `tls as net.TLSOptions` | certificate checking |
 | `timeoutMs as int` | idle timeout per request; 0 for the `http` default |
 | `retries as int` | retries of a GET answered 429 or 5xx |
 | `pollMs as int` | interval of `waitTask` and `waitGuestProcess` |

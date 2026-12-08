@@ -36,6 +36,7 @@ use convert;
 use json;
 use lists;
 use math;
+use net;
 use strings;
 use time;
 import "http.j" as http;
@@ -66,7 +67,7 @@ export def const SUSPENDED as string init "SUSPENDED";
  *
  * @field url {string} base URL, `https://host`, no trailing slash
  * @field session {string} session id from `login`; "" for none
- * @field tls {http.TlsOptions} certificate checking
+ * @field tls {net.TLSOptions} certificate checking
  * @field timeoutMs {int} idle timeout per request in milliseconds; 0 for the `http` default
  * @field retries {int} retries of a GET answered 429 or 5xx
  * @field pollMs {int} interval between status checks in `waitTask` and
@@ -75,7 +76,7 @@ export def const SUSPENDED as string init "SUSPENDED";
 export def struct Client {
     url as string,
     session as string,
-    tls as http.TlsOptions,
+    tls as net.TLSOptions,
     timeoutMs as int,
     retries as int,
     pollMs as int
@@ -677,7 +678,7 @@ func send(
         $headers["Content-Type"] = "application/json";
     }
     def o as http.Options;
-    $o.tls = $c.tls;
+    $o.tlsOptions = $c.tls;
     $o.timeoutMs = $c.timeoutMs;
     if ($method == "GET") {
         $o.maxRetries = $c.retries;
@@ -738,7 +739,7 @@ func getMany(c as Client, paths as list of string) {
         $headers[SESSION_HEADER] = $c.session;
     }
     def o as http.Options;
-    $o.tls = $c.tls;
+    $o.tlsOptions = $c.tls;
     $o.timeoutMs = $c.timeoutMs;
     def s as http.Session;
     try {
