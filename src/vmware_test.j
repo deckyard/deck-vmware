@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.28.0
+# pragma-jennifer-version: >=0.29.0
 
 /**
  * White-box tests for vmware: jennifer test src/vmware_test.j
@@ -52,8 +52,7 @@ func missed(what as string) {
 
 /**
  * The query parameters the tests send, as `key=value&...` in a fixed order.
- * Not `httpd.rawQuery`: 0.25.0 does not have it. A repeated key shows
- * its first value only.
+ * A repeated key shows its first value only.
  *
  * @param req {httpd.Request} the request
  * @return {string} the parameters that are set
@@ -1145,4 +1144,50 @@ func testWaitingRetriesARefusalButNotAReset() {
     }
     testing.assertEqual(task.wait($t), 1);
     net.close($l);
+}
+
+# A vCenter that takes the connection and never answers: the idle timeout is
+# the generic kind "timeout", passed on rather than rewrapped as "vmware", with
+# the request in its message.
+func testTimeoutStaysATimeout() {
+    def srv as httpd.Server init httpd.listen("127.0.0.1:0");
+    def c as Client init withTimeout(
+        withSession(client("http://" + httpd.address($srv)), "s1"),
+        300);
+    def kind as string init "";
+    def message as string init "";
+    try {
+        get($c, "/api/vcenter/vm");
+    } catch (e) {
+        $kind = $e.kind;
+        $message = $e.message;
+    }
+    httpd.shutdown($srv);
+    testing.assertEqual($kind, "timeout");
+    testing.assertTrue(strings.startsWith($message, "vmware: GET /api/vcenter/vm: "));
+}
+
+# A status check that times out is retried like an outage: the first request
+# gets no answer, the second finds the task done.
+func testWaitTaskRetriesATimeout() {
+    def srv as httpd.Server init httpd.listen("127.0.0.1:0");
+    def t as task of int init spawn {
+        def held as httpd.Request init httpd.accept($srv);
+        def req as httpd.Request init httpd.accept($srv);
+        httpd.respond($req, 200, '{"status":"SUCCEEDED","result":"vm-9"}');
+        try {
+            httpd.respond($held, 200, '{}');
+        } catch (e) {
+            # the client gave up on this one; nothing reads the answer
+            return 1;
+        }
+        return 2;
+    };
+    def c as Client init withTimeout(
+        withPollInterval(withSession(client("http://" + httpd.address($srv)), "s1"), 1),
+        300);
+    def done as Task init waitTask($c, "task-1", 0);
+    task.wait($t);
+    httpd.shutdown($srv);
+    testing.assertEqual($done.status, "SUCCEEDED");
 }

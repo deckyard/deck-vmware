@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.28.0
+# pragma-jennifer-version: >=0.29.0
 # pragma-jennifer-capability: net
 
 /**
@@ -17,9 +17,10 @@
  * rides along on every request until `logout`. vCenter usually presents a
  * certificate from its own CA (VMCA): trust it with `withCaCert`, or turn
  * checking off with `withInsecure`. Every failure is a `VmwareError` (kind
- * `"vmware"`) carrying the HTTP `status` vCenter answered; a reply over its
- * size cap is kind `"limit"`, and a server that cannot be reached is the
- * `http` module's `net.NetError` (kind `"net"`), passed on unchanged.
+ * `"vmware"`) carrying the HTTP `status` vCenter answered; the kinds every
+ * library shares keep their kind (`"limit"` for a reply over its size cap,
+ * `"timeout"`, `"closed"`, `"cancelled"`), and a server that cannot be reached
+ * is the `http` module's `net.NetError` (kind `"net"`), passed on unchanged.
  *
  * @module vmware
  * @see https://developer.broadcom.com/xapis/vsphere-automation-api/latest/
@@ -442,14 +443,17 @@ func failStatus(message as string, status as int) {
     throw VmwareError{kind: ERROR_KIND, message: "vmware: " + $message, status: $status};
 }
 
-# failTransport throws the error of a request that got no usable answer: a
-# reached cap (an `http` body cap) stays kind "limit", anything else is a
-# VmwareError; the message is `vmware: <verb> <path>: <cause>` either way.
-# A net.NetError never gets here: the callers pass kind "net" on first, as a
-# struct is not accepted where `Error` is declared.
+# failTransport throws the error of a request that got no usable answer: the
+# kinds every library shares (a reached `http` body cap "limit", a deadline
+# "timeout", a reply cut short "closed", a cancelled task "cancelled") keep
+# their kind, anything else is a VmwareError; the message is
+# `vmware: <verb> <path>: <cause>` either way. A net.NetError never gets here:
+# the callers pass kind "net" on first, as a struct is not accepted where
+# `Error` is declared.
 func failTransport(what as string, e as Error) {
-    if ($e.kind == "limit") {
-        throw Error{kind: "limit", message: "vmware: " + $what + ": " + $e.message};
+    if ($e.kind == "limit" or $e.kind == "timeout" or $e.kind == "closed" or
+        $e.kind == "cancelled") {
+        throw Error{kind: $e.kind, message: "vmware: " + $what + ": " + $e.message};
     }
     fail($what + ": " + $e.message);
 }
@@ -489,7 +493,7 @@ func baseUrl(address as string) {
  * @return {Client} the client; full certificate checking, 1 s polling
  * @throws {VmwareError} kind `"vmware"` when the address is empty
  */
-export func client(address as string) {
+export func client(address as string) as Client {
     def c as Client;
     $c.url = baseUrl($address);
     $c.pollMs = 1000;
@@ -503,7 +507,7 @@ export func client(address as string) {
  * @param session {string} the session id
  * @return {Client} the changed copy
  */
-export func withSession(c as Client, session as string) {
+export func withSession(c as Client, session as string) as Client {
     $c.session = $session;
     return $c;
 }
@@ -516,7 +520,7 @@ export func withSession(c as Client, session as string) {
  * @param pem {bytes} the certificate
  * @return {Client} the changed copy
  */
-export func withCaCert(c as Client, pem as bytes) {
+export func withCaCert(c as Client, pem as bytes) as Client {
     $c.tls.caCert = $pem;
     $c.tls.skipVerify = false;
     return $c;
@@ -529,7 +533,7 @@ export func withCaCert(c as Client, pem as bytes) {
  * @param c {Client} the client
  * @return {Client} the changed copy
  */
-export func withInsecure(c as Client) {
+export func withInsecure(c as Client) as Client {
     $c.tls.skipVerify = true;
     return $c;
 }
@@ -541,7 +545,7 @@ export func withInsecure(c as Client) {
  * @param ms {int} milliseconds; 0 for the `http` default
  * @return {Client} the changed copy
  */
-export func withTimeout(c as Client, ms as int) {
+export func withTimeout(c as Client, ms as int) as Client {
     $c.timeoutMs = $ms;
     return $c;
 }
@@ -553,7 +557,7 @@ export func withTimeout(c as Client, ms as int) {
  * @param n {int} retries, 0 for none
  * @return {Client} the changed copy
  */
-export func withRetries(c as Client, n as int) {
+export func withRetries(c as Client, n as int) as Client {
     $c.retries = $n;
     return $c;
 }
@@ -565,7 +569,7 @@ export func withRetries(c as Client, n as int) {
  * @param ms {int} milliseconds between checks
  * @return {Client} the changed copy
  */
-export func withPollInterval(c as Client, ms as int) {
+export func withPollInterval(c as Client, ms as int) as Client {
     $c.pollMs = $ms;
     return $c;
 }
@@ -580,7 +584,7 @@ export func withPollInterval(c as Client, ms as int) {
  * @return {Client} the copy holding the session id
  * @throws {VmwareError} kind `"vmware"` when the login is refused
  */
-export func login(c as Client, username as string, password as string) {
+export func login(c as Client, username as string, password as string) as Client {
     def anon as Client init $c;
     $anon.session = "";
     def headers as map of string to string init {"Authorization": http.basic($username, $password)};
@@ -602,7 +606,7 @@ export func login(c as Client, username as string, password as string) {
  * @return {Client} the copy without it
  * @throws {VmwareError} kind `"vmware"` when the client has no session, or as `call`
  */
-export func logout(c as Client) {
+export func logout(c as Client) as Client {
     if ($c.session == "") {
         fail("logout needs a session from login");
     }
@@ -619,7 +623,7 @@ export func logout(c as Client) {
  * @example
  *   vmware.get($c, "/api/vcenter/vm" + vmware.query({"power_states": ["POWERED_ON"]}));
  */
-export func query(params as map of string to list of string) {
+export func query(params as map of string to list of string) as string {
     def parts as list of string init [];
     for (def key in $params) {
         for (def value in $params[$key]) {
@@ -797,12 +801,14 @@ func detailPaths(prefix as string, ids as list of string) {
  * @param path {string} the path, `/api/...`, with any query string (see `query`)
  * @param body {json.Value} the request body; JSON `null` sends none
  * @return {json.Value} the reply; JSON `null` for an empty one (204)
- * @throws {VmwareError} kind `"vmware"` on a bad path, a timeout or a reply
- *   that is not 2xx; the message names the status, vSphere's error type and
- *   its message
+ * @throws {VmwareError} kind `"vmware"` on a bad path or a reply that is not
+ *   2xx; the message names the status, vSphere's error type and its message
+ * @throws {Error} kind `"limit"`, `"timeout"`, `"closed"` or `"cancelled"` for
+ *   a reply over its size cap, a deadline, a reply cut short or a cancelled
+ *   task, with the request in the message
  * @throws {net.NetError} kind `"net"` when vCenter cannot be reached
  */
-export func call(c as Client, method as string, path as string, body as json.Value) {
+export func call(c as Client, method as string, path as string, body as json.Value) as json.Value {
     def verb as string init strings.upper($method);
     if (not lists.contains(["GET", "POST", "PUT", "PATCH", "DELETE"], $verb)) {
         fail("unsupported method " + $method);
@@ -822,7 +828,7 @@ export func call(c as Client, method as string, path as string, body as json.Val
  * @return {json.Value} the reply
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func get(c as Client, path as string) {
+export func get(c as Client, path as string) as json.Value {
     return send($c, "GET", $path, {}, "");
 }
 
@@ -835,7 +841,7 @@ export func get(c as Client, path as string) {
  * @return {json.Value} the reply; often the new object's id
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func post(c as Client, path as string, body as json.Value) {
+export func post(c as Client, path as string, body as json.Value) as json.Value {
     return call($c, "POST", $path, $body);
 }
 
@@ -848,7 +854,7 @@ export func post(c as Client, path as string, body as json.Value) {
  * @return {json.Value} the reply
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func put(c as Client, path as string, body as json.Value) {
+export func put(c as Client, path as string, body as json.Value) as json.Value {
     return call($c, "PUT", $path, $body);
 }
 
@@ -861,7 +867,7 @@ export func put(c as Client, path as string, body as json.Value) {
  * @return {json.Value} the reply
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func patch(c as Client, path as string, body as json.Value) {
+export func patch(c as Client, path as string, body as json.Value) as json.Value {
     return call($c, "PATCH", $path, $body);
 }
 
@@ -873,7 +879,7 @@ export func patch(c as Client, path as string, body as json.Value) {
  * @return {json.Value} the reply
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func delete(c as Client, path as string) {
+export func delete(c as Client, path as string) as json.Value {
     return send($c, "DELETE", $path, {}, "");
 }
 
@@ -925,8 +931,7 @@ func failureText(r as http.Response) {
 }
 
 /**
- * The type of a node, `missing` when the pointer does not resolve. Jennifer
- * 0.25.0's `json.typeOf` throws for a missing member instead.
+ * The type of a node, `missing` when the pointer does not resolve.
  *
  * @param v {json.Value} the document
  * @param ptr {string} the pointer; "" for the root
@@ -1048,7 +1053,7 @@ func segment(id as string) {
  * @return {Version} the version
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func version(c as Client) {
+export func version(c as Client) as Version {
     def d as json.Value init get($c, "/api/appliance/system/version");
     return Version{
         product: field($d, "/product"),
@@ -1087,7 +1092,7 @@ func vmQuery(f as VmFilter) {
  * @throws {VmwareError} kind `"vmware"` as `call`; vCenter refuses more than 4000
  *   VMs with `UNABLE_TO_ALLOCATE_RESOURCE`, so narrow the filter
  */
-export func vms(c as Client, filter as VmFilter) {
+export func vms(c as Client, filter as VmFilter) as list of VmSummary {
     def d as json.Value init get($c, "/api/vcenter/vm" + vmQuery($filter));
     def out as list of VmSummary init [];
     for (def p in items($d)) {
@@ -1110,7 +1115,7 @@ export func vms(c as Client, filter as VmFilter) {
  * @return {VmSummary} the VM
  * @throws {VmwareError} kind `"vmware"` when no VM or several VMs have the name
  */
-export func vmByName(c as Client, name as string) {
+export func vmByName(c as Client, name as string) as VmSummary {
     def f as VmFilter;
     $f.names = [$name];
     def found as list of VmSummary init vms($c, $f);
@@ -1132,7 +1137,7 @@ export func vmByName(c as Client, name as string) {
  * @return {json.Value} the VM's description, vSphere's keys as they are
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func vm(c as Client, vm as string) {
+export func vm(c as Client, vm as string) as json.Value {
     return get($c, "/api/vcenter/vm/" + segment($vm));
 }
 
@@ -1170,7 +1175,7 @@ func placementJson(p as Placement, withDatastore as bool) {
  * @return {json.Value} the body of `POST /api/vcenter/vm`
  * @throws {VmwareError} kind `"vmware"` when the name or guest OS is empty
  */
-export func createSpec(spec as VmSpec) {
+export func createSpec(spec as VmSpec) as json.Value {
     if ($spec.name == "" or $spec.guestOs == "") {
         fail("a new VM needs a name and a guest OS");
     }
@@ -1215,7 +1220,7 @@ export func createSpec(spec as VmSpec) {
  * @return {string} the new VM's id
  * @throws {VmwareError} kind `"vmware"` as `createSpec` and `call`
  */
-export func createVm(c as Client, spec as VmSpec) {
+export func createVm(c as Client, spec as VmSpec) as string {
     return createVmFrom($c, createSpec($spec));
 }
 
@@ -1228,7 +1233,7 @@ export func createVm(c as Client, spec as VmSpec) {
  * @return {string} the new VM's id
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func createVmFrom(c as Client, body as json.Value) {
+export func createVmFrom(c as Client, body as json.Value) as string {
     return idOf(post($c, "/api/vcenter/vm", $body), "createVm");
 }
 
@@ -1265,7 +1270,7 @@ export func cloneVm(
     source as string,
     name as string,
     placement as Placement,
-    powerOn as bool) {
+    powerOn as bool) as string {
     def body as json.Value init cloneBody($source, $name, $placement, $powerOn);
     return idOf(post($c, "/api/vcenter/vm?action=clone", $body), "cloneVm");
 }
@@ -1278,7 +1283,7 @@ export func cloneVm(
  * @return {string} its id
  * @throws {VmwareError} kind `"vmware"` when no item or several items have the name
  */
-export func findLibraryItem(c as Client, name as string) {
+export func findLibraryItem(c as Client, name as string) as string {
     def body as json.Value init json.set(json.map(), "/name", $name);
     def ids as json.Value init post($c, "/api/content/library/item?action=find", $body);
     def found as list of string init [];
@@ -1313,7 +1318,7 @@ export func deployTemplate(
     item as string,
     name as string,
     placement as Placement,
-    powerOn as bool) {
+    powerOn as bool) as string {
     def v as json.Value init json.map();
     $v = json.set($v, "/name", $name);
     $v = json.set($v, "/placement", placementJson($placement, false));
@@ -1335,9 +1340,9 @@ export func deployTemplate(
  * @return {null} nothing; the VM is gone when it returns
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func deleteVm(c as Client, vm as string) {
+export func deleteVm(c as Client, vm as string) as null {
     delete($c, "/api/vcenter/vm/" + segment($vm));
-    return null;
+    return;
 }
 
 /**
@@ -1348,7 +1353,7 @@ export func deleteVm(c as Client, vm as string) {
  * @return {string} `POWERED_ON`, `POWERED_OFF` or `SUSPENDED`
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func powerState(c as Client, vm as string) {
+export func powerState(c as Client, vm as string) as string {
     return field(get($c, "/api/vcenter/vm/" + segment($vm) + "/power"), "/state");
 }
 
@@ -1379,8 +1384,8 @@ func powerAction(c as Client, vm as string, scope as string, action as string) {
  * @return {null} nothing; the VM is on when it returns
  * @throws {VmwareError} kind `"vmware"` as `call`; `ALREADY_IN_DESIRED_STATE` when it is on
  */
-export func powerOn(c as Client, vm as string) {
-    return powerAction($c, $vm, "power", "start");
+export func powerOn(c as Client, vm as string) as null {
+    powerAction($c, $vm, "power", "start");
 }
 
 /**
@@ -1391,8 +1396,8 @@ export func powerOn(c as Client, vm as string) {
  * @return {null} nothing
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func powerOff(c as Client, vm as string) {
-    return powerAction($c, $vm, "power", "stop");
+export func powerOff(c as Client, vm as string) as null {
+    powerAction($c, $vm, "power", "stop");
 }
 
 /**
@@ -1403,8 +1408,8 @@ export func powerOff(c as Client, vm as string) {
  * @return {null} nothing
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func suspend(c as Client, vm as string) {
-    return powerAction($c, $vm, "power", "suspend");
+export func suspend(c as Client, vm as string) as null {
+    powerAction($c, $vm, "power", "suspend");
 }
 
 /**
@@ -1415,8 +1420,8 @@ export func suspend(c as Client, vm as string) {
  * @return {null} nothing
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func reset(c as Client, vm as string) {
-    return powerAction($c, $vm, "power", "reset");
+export func reset(c as Client, vm as string) as null {
+    powerAction($c, $vm, "power", "reset");
 }
 
 /**
@@ -1428,8 +1433,8 @@ export func reset(c as Client, vm as string) {
  * @return {null} nothing
  * @throws {VmwareError} kind `"vmware"` as `call`; `SERVICE_UNAVAILABLE` without Tools
  */
-export func shutdownGuest(c as Client, vm as string) {
-    return powerAction($c, $vm, "guest/power", "shutdown");
+export func shutdownGuest(c as Client, vm as string) as null {
+    powerAction($c, $vm, "guest/power", "shutdown");
 }
 
 /**
@@ -1440,8 +1445,8 @@ export func shutdownGuest(c as Client, vm as string) {
  * @return {null} nothing
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func rebootGuest(c as Client, vm as string) {
-    return powerAction($c, $vm, "guest/power", "reboot");
+export func rebootGuest(c as Client, vm as string) as null {
+    powerAction($c, $vm, "guest/power", "reboot");
 }
 
 /**
@@ -1453,7 +1458,7 @@ export func rebootGuest(c as Client, vm as string) {
  * @throws {VmwareError} kind `"vmware"` as `call`; `SERVICE_UNAVAILABLE` while
  *   Tools is not running
  */
-export func guestIdentity(c as Client, vm as string) {
+export func guestIdentity(c as Client, vm as string) as GuestIdentity {
     def d as json.Value init get($c, "/api/vcenter/vm/" + segment($vm) + "/guest/identity");
     return GuestIdentity{
         name: field($d, "/name"),
@@ -1471,7 +1476,7 @@ export func guestIdentity(c as Client, vm as string) {
  * @return {list of Host} the hosts
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func hosts(c as Client) {
+export func hosts(c as Client) as list of Host {
     def d as json.Value init get($c, "/api/vcenter/host");
     def out as list of Host init [];
     for (def p in items($d)) {
@@ -1492,7 +1497,7 @@ export func hosts(c as Client) {
  * @return {list of Cluster} the clusters
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func clusters(c as Client) {
+export func clusters(c as Client) as list of Cluster {
     def d as json.Value init get($c, "/api/vcenter/cluster");
     def out as list of Cluster init [];
     for (def p in items($d)) {
@@ -1513,7 +1518,7 @@ export func clusters(c as Client) {
  * @return {list of Datastore} the datastores
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func datastores(c as Client) {
+export func datastores(c as Client) as list of Datastore {
     def d as json.Value init get($c, "/api/vcenter/datastore");
     def out as list of Datastore init [];
     for (def p in items($d)) {
@@ -1554,7 +1559,7 @@ func itemsFrom(d as json.Value, idKey as string) {
  * @return {list of Item} the datacenters
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func datacenters(c as Client) {
+export func datacenters(c as Client) as list of Item {
     return itemsFrom(get($c, "/api/vcenter/datacenter"), "datacenter");
 }
 
@@ -1566,7 +1571,7 @@ export func datacenters(c as Client) {
  * @return {list of Item} the networks; `type` tells them apart
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func networks(c as Client) {
+export func networks(c as Client) as list of Item {
     return itemsFrom(get($c, "/api/vcenter/network"), "network");
 }
 
@@ -1579,7 +1584,7 @@ export func networks(c as Client) {
  * @return {list of Item} the folders
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func folders(c as Client, type as string) {
+export func folders(c as Client, type as string) as list of Item {
     def params as map of string to list of string init {};
     if ($type != "") {
         $params["type"] = [$type];
@@ -1594,7 +1599,7 @@ export func folders(c as Client, type as string) {
  * @return {list of Item} the resource pools
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func resourcePools(c as Client) {
+export func resourcePools(c as Client) as list of Item {
     return itemsFrom(get($c, "/api/vcenter/resource-pool"), "resource_pool");
 }
 
@@ -1623,7 +1628,7 @@ func taskPath(path as string) {
  * @return {string} the task id
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func startTask(c as Client, method as string, path as string, body as json.Value) {
+export func startTask(c as Client, method as string, path as string, body as json.Value) as string {
     return idOf(call($c, $method, taskPath($path), $body), "startTask");
 }
 
@@ -1635,7 +1640,7 @@ export func startTask(c as Client, method as string, path as string, body as jso
  * @return {Task} the task
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func taskStatus(c as Client, id as string) {
+export func taskStatus(c as Client, id as string) as Task {
     def d as json.Value init get($c, "/api/cis/tasks/" + segment($id));
     def t as Task init Task{
         id: $id,
@@ -1677,8 +1682,10 @@ export func taskStatus(c as Client, id as string) {
  *   `MAX_POLL_FAILURES` failed checks in a row, or on a 4xx answer
  * @throws {net.NetError} kind `"net"` after `MAX_POLL_FAILURES` refused
  *   checks in a row, or at once for a request that was sent (a reset)
+ * @throws {Error} kind `"timeout"` after `MAX_POLL_FAILURES` checks in a row
+ *   that got no answer in time
  */
-export func waitTask(c as Client, id as string, timeoutMs as int) {
+export func waitTask(c as Client, id as string, timeoutMs as int) as Task {
     def started as time.Time init time.now();
     def failures as int init 0;
     def last as string init "PENDING";
@@ -1690,9 +1697,10 @@ export func waitTask(c as Client, id as string, timeoutMs as int) {
         } catch (e) {
             $answered = false;
             # a request that never reached vCenter (a net.NetError not sent)
-            # is retried like an outage; one that was sent may have been
-            # answered, so it passes on with the other generic kinds
-            if ($e.kind == "net" and not $e.sent) {
+            # or got no answer in time (kind "timeout") is retried like an
+            # outage; one that was sent and reset may have been answered, so
+            # it passes on with the other generic kinds
+            if (($e.kind == "net" and not $e.sent) or $e.kind == "timeout") {
                 if ($failures + 1 >= MAX_POLL_FAILURES) {
                     throw $e;
                 }
@@ -1757,7 +1765,7 @@ export func cloneVmTask(
     source as string,
     name as string,
     placement as Placement,
-    powerOn as bool) {
+    powerOn as bool) as string {
     return startTask(
         $c,
         "POST",
@@ -1773,7 +1781,7 @@ export func cloneVmTask(
  *   `type` its OS type (`LINUX` or `WINDOWS`)
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func customizationSpecs(c as Client) {
+export func customizationSpecs(c as Client) as list of Item {
     def d as json.Value init get($c, "/api/vcenter/guest/customization-specs");
     def out as list of Item init [];
     for (def p in items($d)) {
@@ -1793,10 +1801,10 @@ export func customizationSpecs(c as Client) {
  * @return {null} nothing
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func customize(c as Client, vm as string, specName as string) {
+export func customize(c as Client, vm as string, specName as string) as null {
     def body as json.Value init json.set(json.map(), "/name", $specName);
     put($c, "/api/vcenter/vm/" + segment($vm) + "/guest/customization", $body);
-    return null;
+    return;
 }
 
 /**
@@ -1807,7 +1815,7 @@ export func customize(c as Client, vm as string, specName as string) {
  * @return {json.Value} the `spec` object
  * @throws {VmwareError} kind `"vmware"` when the host name or domain is empty
  */
-export func linuxSpec(lc as LinuxCustomization) {
+export func linuxSpec(lc as LinuxCustomization) as json.Value {
     if ($lc.hostName == "" or $lc.domain == "") {
         fail("a Linux customization needs a host name and a domain");
     }
@@ -1850,10 +1858,10 @@ export func linuxSpec(lc as LinuxCustomization) {
  * @return {null} nothing
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func customizeWith(c as Client, vm as string, spec as json.Value) {
+export func customizeWith(c as Client, vm as string, spec as json.Value) as null {
     def body as json.Value init json.set(json.map(), "/spec", $spec);
     put($c, "/api/vcenter/vm/" + segment($vm) + "/guest/customization", $body);
-    return null;
+    return;
 }
 
 /**
@@ -1865,8 +1873,8 @@ export func customizeWith(c as Client, vm as string, spec as json.Value) {
  * @return {null} nothing
  * @throws {VmwareError} kind `"vmware"` as `linuxSpec` and `call`
  */
-export func customizeLinux(c as Client, vm as string, lc as LinuxCustomization) {
-    return customizeWith($c, $vm, linuxSpec($lc));
+export func customizeLinux(c as Client, vm as string, lc as LinuxCustomization) as null {
+    customizeWith($c, $vm, linuxSpec($lc));
 }
 
 /**
@@ -1889,9 +1897,9 @@ func hardwarePath(vm as string, part as string) {
  * @return {null} nothing
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func setCpu(c as Client, vm as string, count as int) {
+export func setCpu(c as Client, vm as string, count as int) as null {
     patch($c, hardwarePath($vm, "cpu"), json.set(json.map(), "/count", $count));
-    return null;
+    return;
 }
 
 /**
@@ -1904,9 +1912,9 @@ export func setCpu(c as Client, vm as string, count as int) {
  * @return {null} nothing
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func setMemory(c as Client, vm as string, mib as int) {
+export func setMemory(c as Client, vm as string, mib as int) as null {
     patch($c, hardwarePath($vm, "memory"), json.set(json.map(), "/size_MiB", $mib));
-    return null;
+    return;
 }
 
 /**
@@ -1932,7 +1940,7 @@ func idsOf(d as json.Value, key as string) {
  * @return {list of Disk} the disks
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func disks(c as Client, vm as string) {
+export func disks(c as Client, vm as string) as list of Disk {
     def ids as list of string init idsOf(get($c, hardwarePath($vm, "disk")), "disk");
     def details as list of json.Value init getMany(
         $c,
@@ -1962,7 +1970,7 @@ export func disks(c as Client, vm as string) {
  * @return {string} the new disk's id
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func addDisk(c as Client, vm as string, gib as int) {
+export func addDisk(c as Client, vm as string, gib as int) as string {
     def body as json.Value init json.set(json.map(), "/new_vmdk", json.map());
     $body = json.set($body, "/new_vmdk/capacity", $gib * 1073741824);
     return idOf(post($c, hardwarePath($vm, "disk"), $body), "addDisk");
@@ -1977,9 +1985,9 @@ export func addDisk(c as Client, vm as string, gib as int) {
  * @return {null} nothing
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func removeDisk(c as Client, vm as string, disk as string) {
+export func removeDisk(c as Client, vm as string, disk as string) as null {
     delete($c, hardwarePath($vm, "disk/" + segment($disk)));
-    return null;
+    return;
 }
 
 /**
@@ -1990,7 +1998,7 @@ export func removeDisk(c as Client, vm as string, disk as string) {
  * @return {list of Nic} the NICs
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func nics(c as Client, vm as string) {
+export func nics(c as Client, vm as string) as list of Nic {
     def ids as list of string init idsOf(get($c, hardwarePath($vm, "ethernet")), "nic");
     def details as list of json.Value init getMany(
         $c,
@@ -2025,7 +2033,7 @@ export func nics(c as Client, vm as string) {
  * @return {string} the new NIC's id
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func addNic(c as Client, vm as string, network as string, networkType as string) {
+export func addNic(c as Client, vm as string, network as string, networkType as string) as string {
     def kind as string init $networkType;
     if ($kind == "") {
         $kind = "STANDARD_PORTGROUP";
@@ -2048,9 +2056,9 @@ export func addNic(c as Client, vm as string, network as string, networkType as 
  * @return {null} nothing
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func connectNic(c as Client, vm as string, nic as string) {
+export func connectNic(c as Client, vm as string, nic as string) as null {
     send($c, "POST", hardwarePath($vm, "ethernet/" + segment($nic)) + "?action=connect", {}, "");
-    return null;
+    return;
 }
 
 /**
@@ -2062,9 +2070,9 @@ export func connectNic(c as Client, vm as string, nic as string) {
  * @return {null} nothing
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func disconnectNic(c as Client, vm as string, nic as string) {
+export func disconnectNic(c as Client, vm as string, nic as string) as null {
     send($c, "POST", hardwarePath($vm, "ethernet/" + segment($nic)) + "?action=disconnect", {}, "");
-    return null;
+    return;
 }
 
 /**
@@ -2076,9 +2084,9 @@ export func disconnectNic(c as Client, vm as string, nic as string) {
  * @return {null} nothing
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func removeNic(c as Client, vm as string, nic as string) {
+export func removeNic(c as Client, vm as string, nic as string) as null {
     delete($c, hardwarePath($vm, "ethernet/" + segment($nic)));
-    return null;
+    return;
 }
 
 /**
@@ -2088,7 +2096,7 @@ export func removeNic(c as Client, vm as string, nic as string) {
  * @return {list of Category} the categories
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func categories(c as Client) {
+export func categories(c as Client) as list of Category {
     def ids as list of string init stringsOf(get($c, "/api/cis/tagging/category"));
     def details as list of json.Value init getMany(
         $c,
@@ -2115,7 +2123,7 @@ export func categories(c as Client) {
  * @return {list of Tag} the tags
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func tags(c as Client) {
+export func tags(c as Client) as list of Tag {
     def ids as list of string init stringsOf(get($c, "/api/cis/tagging/tag"));
     def details as list of json.Value init getMany($c, detailPaths("/api/cis/tagging/tag/", $ids));
     def out as list of Tag init [];
@@ -2156,7 +2164,7 @@ func stringsOf(d as json.Value) {
  * @return {string} the new category's id
  * @throws {VmwareError} kind `"vmware"` on another cardinality, or as `call`
  */
-export func createCategory(c as Client, name as string, cardinality as string) {
+export func createCategory(c as Client, name as string, cardinality as string) as string {
     if ($cardinality != "SINGLE" and $cardinality != "MULTIPLE") {
         fail("a cardinality is SINGLE or MULTIPLE, got \"" + $cardinality + "\"");
     }
@@ -2177,7 +2185,7 @@ export func createCategory(c as Client, name as string, cardinality as string) {
  * @return {string} the new tag's id
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func createTag(c as Client, categoryId as string, name as string) {
+export func createTag(c as Client, categoryId as string, name as string) as string {
     def body as json.Value init json.map();
     $body = json.set($body, "/name", $name);
     $body = json.set($body, "/description", "");
@@ -2193,9 +2201,9 @@ export func createTag(c as Client, categoryId as string, name as string) {
  * @return {null} nothing
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func deleteTag(c as Client, tag as string) {
+export func deleteTag(c as Client, tag as string) as null {
     delete($c, "/api/cis/tagging/tag/" + segment($tag));
-    return null;
+    return;
 }
 
 /**
@@ -2206,9 +2214,9 @@ export func deleteTag(c as Client, tag as string) {
  * @return {null} nothing
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func deleteCategory(c as Client, category as string) {
+export func deleteCategory(c as Client, category as string) as null {
     delete($c, "/api/cis/tagging/category/" + segment($category));
-    return null;
+    return;
 }
 
 /**
@@ -2232,9 +2240,9 @@ func vmObject(vm as string) {
  * @return {null} nothing
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func attachTag(c as Client, tag as string, vm as string) {
+export func attachTag(c as Client, tag as string, vm as string) as null {
     post($c, "/api/cis/tagging/tag-association/" + segment($tag) + "?action=attach", vmObject($vm));
-    return null;
+    return;
 }
 
 /**
@@ -2246,9 +2254,9 @@ export func attachTag(c as Client, tag as string, vm as string) {
  * @return {null} nothing
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func detachTag(c as Client, tag as string, vm as string) {
+export func detachTag(c as Client, tag as string, vm as string) as null {
     post($c, "/api/cis/tagging/tag-association/" + segment($tag) + "?action=detach", vmObject($vm));
-    return null;
+    return;
 }
 
 /**
@@ -2259,7 +2267,7 @@ export func detachTag(c as Client, tag as string, vm as string) {
  * @return {list of string} the tag ids
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func vmTags(c as Client, vm as string) {
+export func vmTags(c as Client, vm as string) as list of string {
     def d as json.Value init post(
         $c,
         "/api/cis/tagging/tag-association?action=list-attached-tags",
@@ -2279,7 +2287,7 @@ export func vmTags(c as Client, vm as string) {
  * @return {list of string} the VM ids; other kinds of object are left out
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func taggedVms(c as Client, tag as string) {
+export func taggedVms(c as Client, tag as string) as list of string {
     def path as string init "/api/cis/tagging/tag-association/" + segment($tag) +
         "?action=list-attached-objects";
     def d as json.Value init post($c, $path, json.decode("null"));
@@ -2300,7 +2308,7 @@ export func taggedVms(c as Client, tag as string) {
  * @return {list of GuestInterface} the interfaces
  * @throws {VmwareError} kind `"vmware"` as `call`; `SERVICE_UNAVAILABLE` without Tools
  */
-export func guestInterfaces(c as Client, vm as string) {
+export func guestInterfaces(c as Client, vm as string) as list of GuestInterface {
     def d as json.Value init get(
         $c,
         "/api/vcenter/vm/" + segment($vm) + "/guest/networking/interfaces");
@@ -2329,7 +2337,7 @@ export func guestInterfaces(c as Client, vm as string) {
  * @return {list of string} e.g. `["10.0.0.5", "2001:db8::5"]`
  * @throws {VmwareError} kind `"vmware"` as `guestInterfaces`
  */
-export func guestAddresses(c as Client, vm as string) {
+export func guestAddresses(c as Client, vm as string) as list of string {
     def out as list of string init [];
     for (def i in guestInterfaces($c, $vm)) {
         for (def a in $i.addresses) {
@@ -2375,7 +2383,7 @@ export func runInGuest(
     vm as string,
     creds as GuestCredentials,
     path as string,
-    arguments as string) {
+    arguments as string) as int {
     def spec as json.Value init json.set(json.map(), "/path", $path);
     $spec = json.set($spec, "/arguments", $arguments);
     def body as json.Value init json.set(json.map(), "/credentials", credentialsJson($creds));
@@ -2401,7 +2409,11 @@ export func runInGuest(
  * @return {GuestProcess} the process
  * @throws {VmwareError} kind `"vmware"` as `call`
  */
-export func guestProcess(c as Client, vm as string, creds as GuestCredentials, pid as int) {
+export func guestProcess(
+    c as Client,
+    vm as string,
+    creds as GuestCredentials,
+    pid as int) as GuestProcess {
     def path as string init "/api/vcenter/vm/" + segment($vm) + "/guest/processes/" +
         convert.toString($pid) + "?action=get";
     def d as json.Value init post(
@@ -2427,13 +2439,15 @@ export func guestProcess(c as Client, vm as string, creds as GuestCredentials, p
  *   `MAX_POLL_FAILURES` failed checks in a row, or on a 4xx answer
  * @throws {net.NetError} kind `"net"` after `MAX_POLL_FAILURES` refused
  *   checks in a row, or at once for a request that was sent (a reset)
+ * @throws {Error} kind `"timeout"` after `MAX_POLL_FAILURES` checks in a row
+ *   that got no answer in time
  */
 export func waitGuestProcess(
     c as Client,
     vm as string,
     creds as GuestCredentials,
     pid as int,
-    timeoutMs as int) {
+    timeoutMs as int) as GuestProcess {
     def started as time.Time init time.now();
     def failures as int init 0;
     while (true) {
@@ -2444,9 +2458,10 @@ export func waitGuestProcess(
         } catch (e) {
             $answered = false;
             # a request that never reached vCenter (a net.NetError not sent)
-            # is retried like an outage; one that was sent may have been
-            # answered, so it passes on with the other generic kinds
-            if ($e.kind == "net" and not $e.sent) {
+            # or got no answer in time (kind "timeout") is retried like an
+            # outage; one that was sent and reset may have been answered, so
+            # it passes on with the other generic kinds
+            if (($e.kind == "net" and not $e.sent) or $e.kind == "timeout") {
                 if ($failures + 1 >= MAX_POLL_FAILURES) {
                     throw $e;
                 }
@@ -2538,7 +2553,7 @@ func retryOrThrow(e as VmwareError, failures as int) {
  * @throws {VmwareError} kind `"vmware"` when the check fails for another reason
  *   than an ended session, or the login is refused
  */
-export func ensureSession(c as Client, username as string, password as string) {
+export func ensureSession(c as Client, username as string, password as string) as Client {
     if ($c.session == "") {
         return login($c, $username, $password);
     }
@@ -2561,7 +2576,7 @@ export func ensureSession(c as Client, username as string, password as string) {
  * @param c {Client} the client
  * @return {string} e.g. `https://vc.example.com (session)`
  */
-export func describe(c as Client) {
+export func describe(c as Client) as string {
     def who as string init "no session";
     if ($c.session != "") {
         $who = "session";
