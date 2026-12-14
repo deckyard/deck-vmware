@@ -12,6 +12,8 @@
 - [Provisioning](provisioning.md)
 - [Hardware and tags](hardware.md)
 - [Inside the guest](guest.md)
+- [Errors](errors.md)
+- [What is not here](scope.md)
 
 # Reference
 

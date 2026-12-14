@@ -56,7 +56,7 @@ $c = vmware.logout($c);
 
 ## Requirements
 
-Jennifer 0.28.0 or newer and the default `jennifer` binary: the deck needs
+Jennifer 0.29.0 or newer and the default `jennifer` binary: the deck needs
 the `net` capability, which `jennifer-tiny` lacks.
 
 ## Development

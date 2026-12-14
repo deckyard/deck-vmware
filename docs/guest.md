@@ -38,4 +38,4 @@ io.printf("exit %d\n", $p.exitCode);
 Output is not captured: redirect it to a file on Linux™, or run through
 `c:\windows\system32\cmd.exe /c` on Windows™. The account needs the
 `VirtualMachine.GuestOperations.Execute` privilege in vCenter as well as a
-login in the guest. Copying files in and out is not wrapped yet.
+login in the guest. Copying files in and out is not wrapped.

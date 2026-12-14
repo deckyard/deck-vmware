@@ -39,49 +39,21 @@ Objects are known by their managed object id: `vm-42`, `host-12`,
 `domain-c8` (a cluster), `datastore-15`. The typed verbs take and return
 these ids; names are not unique in vSphere.
 
-## Errors
+## Guides
 
-Every failure is a `vmware.VmwareError` (kind `"vmware"`), with a message that
-starts with `vmware:` and names the request, and the HTTP `status` vCenter
-answered as a field (0 when there was no answer):
-
-- a refused request: `vmware: POST /api/vcenter/vm/vm-42/power: HTTP 400 ALREADY_IN_DESIRED_STATE: Virtual machine is already powered on.`
-  The error type and message are vSphere's own.
-- a timeout, with the `http` module's message.
-- a reply that is not JSON, a login without a session id, an empty object
-  id, an API path that could leave the host, a name that matches no VM or
-  several.
-
-```jennifer
-try {
-    vmware.powerOn($c, "vm-42");
-} catch (e) {
-    io.printf("%s\n", $e.message);
-}
-```
-
-Status 401 (`HTTP 401 UNAUTHENTICATED`) means the session has ended: log in
-again, or let `vmware.ensureSession` do it. Branch on `$e.status`, not on the
-message. A reply over its size cap is kind `"limit"` instead (a plain
-`Error`), and a vCenter that cannot be reached (connection refused or reset,
-DNS, TLS, a close before any answer) is the `http` module's `net.NetError`
-(kind `"net"`), passed on with its fields: `reason` says which, and `sent`
-false means vCenter never got the request. Writes are never retried; `withRetries` retries only GETs answered 429 or 5xx.
-
-## What is not here
-
-- **A standalone ESXi™ host.** ESXi serves only the SOAP API (vSphere Web
-  Services), which this deck does not speak. Manage ESXi hosts through the
-  vCenter they belong to.
-- **vCenter before 7.0 U2.** Those versions have only the older `/rest` API.
-- **Snapshots, growing a disk and host maintenance mode.** The REST API
-  has none of them, as far as we could find; they need the SOAP API.
-- **Copying files into or out of the guest** and **OVF deployment** have no
-  typed functions; reach them through `post`.
+| Page | What it covers |
+|---|---|
+| [Connecting](connecting.md) | certificates, sessions, any endpoint |
+| [Inventory and power](inventory.md) | VMs, power, creating, cloning and deleting, hosts and clusters |
+| [Provisioning](provisioning.md) | cloning as a task, guest customization |
+| [Hardware and tags](hardware.md) | CPU and memory, disks, network adapters, tags |
+| [Inside the guest](guest.md) | addresses, running programs |
+| [Errors](errors.md) | `VmwareError` and the error kinds |
+| [What is not here](scope.md) | what the deck leaves out |
 
 ## Requirements
 
-Jennifer 0.28.0 or newer, default `jennifer` binary: the deck needs the `net`
+Jennifer 0.29.0 or newer, default `jennifer` binary: the deck needs the `net`
 capability, which `jennifer-tiny` lacks.
 
 ## Trademarks
