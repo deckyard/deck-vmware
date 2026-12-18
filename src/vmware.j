@@ -419,8 +419,10 @@ export def struct GuestProcess {
  * so its fields are safe to read once the kind matches.
  *
  * @field kind {string} always `"vmware"` (`ERROR_KIND`)
- * @field message {string} `vmware: ` and what failed, for a refused request `<verb> <path>: HTTP <status>: <reason>`
- * @field status {int} the HTTP status vCenter answered (400, 401, 403, 404, 500, ...); 0 when no answer was read or the failure is a local check
+ * @field message {string} `vmware: ` and what failed, for a refused request
+ *   `<verb> <path>: HTTP <status>: <reason>`
+ * @field status {int} the HTTP status vCenter answered (400, 401, 403, 404, 500, ...); 0 when no
+ *   answer was read or the failure is a local check
  */
 export def struct VmwareError {
     kind as string,
