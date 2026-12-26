@@ -1191,3 +1191,96 @@ func testWaitTaskRetriesATimeout() {
     httpd.shutdown($srv);
     testing.assertEqual($done.status, "SUCCEEDED");
 }
+
+func testAnAddressThatMisleadsIsRefused() {
+    for (def bad in [
+        "http://localhost:s3cret@other.host",
+        "https://admin:s3cret@host",
+        "admin:s3/cret@host",
+        "https://host/?x=1",
+        "https://host/#top",
+        "https://ho st",
+        "https://",
+        "ftp://host",
+        "http://vc.example.com"
+    ]) {
+        try {
+            client($bad);
+            missed($bad);
+        } catch (e) {
+            testing.assertEqual($e.kind, ERROR_KIND);
+            testing.assertFalse(strings.contains($e.message, "s3"));
+        }
+    }
+    # a client changed by hand is checked too, before anything is sent
+    def c as Client init client("host");
+    $c.url = "http://localhost:x@127.0.0.1:1";
+    try {
+        get($c, "/api/vcenter/vm");
+        missed("userinfo");
+    } catch (e) {
+        testing.assertEqual($e.kind, ERROR_KIND);
+    }
+}
+
+/**
+ * Answer one request with a Latin-1 body.
+ *
+ * @param srv {httpd.Server} the listening server
+ * @param status {int} the status
+ * @return {bool} true
+ */
+func serveLatin1(srv as httpd.Server, status as int) {
+    def req as httpd.Request init httpd.accept($srv);
+    httpd.respond($req, $status, encoding.encode("iso-8859-1", "ung\u00fcltig"));
+    return true;
+}
+
+func testAReplyThatIsNotUtf8KeepsItsStatus() {
+    for (def status in [401, 200]) {
+        def srv as httpd.Server init httpd.listen("127.0.0.1:0");
+        def t as task of bool init spawn {
+            return serveLatin1($srv, $status);
+        };
+        def url as string init "http://" + httpd.address($srv);
+        try {
+            get(client($url), "/api/vcenter/vm");
+            missed("not UTF-8");
+        } catch (e) {
+            testing.assertEqual($e.kind, ERROR_KIND);
+            if ($status == 401) {
+                testing.assertEqual($e.status, 401);
+            } else {
+                testing.assertContains($e.message, "the reply is not UTF-8");
+            }
+        }
+        task.wait($t);
+        httpd.shutdown($srv);
+    }
+}
+
+func testNumbersThatDoNotFitAnInt() {
+    def d as json.Value init json.decode('{"big": 99999999999999999999, "huge": 1e30, "n": 2.5}');
+    testing.assertEqual(field($d, "/big"), "99999999999999999999");
+    testing.assertEqual(number($d, "/n"), 2);
+    for (def ptr in ["/big", "/huge"]) {
+        try {
+            number($d, $ptr);
+            missed($ptr);
+        } catch (e) {
+            testing.assertEqual($e.kind, ERROR_KIND);
+            testing.assertContains($e.message, "does not fit an int");
+        }
+    }
+}
+
+func testANestingCapStaysALimit() {
+    def f as Fake init fake([ok(strings.replicate("[", 20000) + strings.replicate("]", 20000))]);
+    try {
+        get(sessionClient($f), "/api/vcenter/vm");
+        missed("nesting");
+    } catch (e) {
+        testing.assertEqual($e.kind, "limit");
+    }
+    finish($f);
+}

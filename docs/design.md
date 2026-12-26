@@ -1,6 +1,3 @@
-<!-- SPDX-License-Identifier: LGPL-3.0-only -->
-<!-- SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev> -->
-
 # Design
 
 ## Scope
@@ -78,12 +75,17 @@ Not in scope:
   `"net"`, passed on unchanged so its `reason`, `sent` and `replied` stay
   readable.
 - Any other transport failure is rewrapped as a `VmwareError` with status 0.
+- A refusal that is not UTF-8 is read as Latin-1, so its status is kept; a
+  2xx reply that is not UTF-8, or a number past 64 bits, is a `VmwareError`.
 - The poll loops retry a timeout like a connection that never reached
   vCenter, and pass on anything else not of kind `"vmware"` unchanged.
 
 ## Security and limits
 
-- HTTPS only: a bare host gets `https://`. vCenter usually presents a
+- HTTPS only: a bare host gets `https://`, and plain `http://` is refused
+  except for this machine. An address holding a login, a query or a fragment
+  is refused (`http://localhost:x@other` names `other`), and the message
+  hides the login. vCenter usually presents a
   certificate from its own CA: `withCaCert` trusts it, `withInsecure` turns
   verification off.
 - Paths are checked: `..`, `#`, `//`, CR, LF, spaces and a second `?` are
@@ -96,7 +98,7 @@ Not in scope:
 
 ## Testing and validation
 
-- `src/vmware_test.j` (33 tests) is a white-box overlay against a loopback
+- `src/vmware_test.j` (39 tests) is a white-box overlay against a loopback
   fake built on `httpd`: one canned reply per request, with each request's
   method, path, query, authorization, session header, content type and body
   recorded. An unreachable server is `127.0.0.1:1`.

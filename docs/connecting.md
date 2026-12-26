@@ -1,10 +1,8 @@
-<!-- SPDX-License-Identifier: LGPL-3.0-only -->
-<!-- SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev> -->
-
 # Connecting
 
 `vmware.client` takes a host name, `host:port` or a full URL; a bare host gets
-`https://`.
+`https://`. Plain `http://` is taken for this machine only (a tunnel); a
+login in the URL, a query and a fragment are refused.
 
 ```jennifer
 import "@deckyard/vmware/" as vmware;

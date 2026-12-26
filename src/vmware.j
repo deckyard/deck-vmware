@@ -34,6 +34,7 @@
  *   vmware.logout($c);
  */
 use convert;
+use encoding;
 use json;
 use lists;
 use math;
@@ -475,6 +476,9 @@ func baseUrl(address as string) {
     while (strings.endsWith($url, "/")) {
         $url = $url[..len($url) - 1];
     }
+    if (strings.endsWith($url, ":")) {
+        fail("an address names a host, got " + shownAddress($address));
+    }
     if (strings.endsWith($url, "/api")) {
         $url = $url[..len($url) - len("/api")];
     }
@@ -489,15 +493,62 @@ func baseUrl(address as string) {
 }
 
 /**
+ * Refuse a base URL that could send the credential to another host than it
+ * seems to name (`http://localhost:x@other`), or that is no http(s) URL. Plain `http` is for this
+ * machine only (a tunnel, a test).
+ *
+ * @param url {string} the URL
+ * @throws {VmwareError} kind `"vmware"` when it is refused
+ */
+func checkUrl(url as string) {
+    for (def bad in ["@", "?", "#", "\\", " ", "\t", "\r", "\n"]) {
+        if (strings.contains($url, $bad)) {
+            fail("an address holds no spaces, ?, #, \\ or @, got " + shownAddress($url));
+        }
+    }
+    def u as uri.Uri;
+    try {
+        $u = uri.parse($url);
+    } catch (e) {
+        fail("not a URL: " + shownAddress($url));
+    }
+    def scheme as string init strings.lower($u.scheme);
+    if ($u.host == "" or ($scheme != "https" and $scheme != "http")) {
+        fail("an address is a host or an http(s) URL, got " + shownAddress($url));
+    }
+    if (http.isCleartextRemote($url)) {
+        fail("plain http to another machine would send the login in clear, use https: " +
+            shownAddress($url));
+    }
+}
+
+/**
+ * A refused address for an error message, with everything before its last
+ * `@` as `***`: a login part holds a password.
+ *
+ * @param address {string} the address
+ * @return {string} the address in double quotes
+ */
+func shownAddress(address as string) {
+    def at as int init strings.lastIndexOf($address, "@");
+    if ($at < 0) {
+        return "\"" + $address + "\"";
+    }
+    return "\"***" + $address[$at..] + "\"";
+}
+
+/**
  * A client for a vCenter, with no session yet.
  *
  * @param address {string} host name, `host:port` or a full `https://` URL
  * @return {Client} the client; full certificate checking, 1 s polling
- * @throws {VmwareError} kind `"vmware"` when the address is empty
+ * @throws {VmwareError} kind `"vmware"` when the address is empty, holds a login, a query or a
+ *   fragment, or is no http(s) URL, or is plain http to another machine
  */
 export func client(address as string) as Client {
     def c as Client;
     $c.url = baseUrl($address);
+    checkUrl($c.url);
     $c.pollMs = 1000;
     return $c;
 }
@@ -676,6 +727,7 @@ func send(
     headers as map of string to string,
     body as string) {
     ensurePath($path);
+    checkUrl($c.url);
     $headers["Accept"] = "application/json";
     if ($c.session != "") {
         $headers[SESSION_HEADER] = $c.session;
@@ -690,9 +742,9 @@ func send(
         $o.maxRetries = $c.retries;
         $o.backoffMs = 500;
     }
-    def r as http.Response;
+    def r as http.BytesResponse;
     try {
-        $r = http.send($method, $c.url + $path, $headers, $body, $o);
+        $r = http.sendBytes($method, $c.url + $path, $headers, encoding.encode("utf-8", $body), $o);
     } catch (e) {
         # a transport failure goes on as the net.NetError it is, fields intact
         if ($e.kind == "net") {
@@ -700,7 +752,34 @@ func send(
         }
         failTransport($method + " " + $path, $e);
     }
-    return decodeReply($r, $method + " " + $path);
+    return decodeReply(textReply($r, $method + " " + $path), $method + " " + $path);
+}
+
+/**
+ * A reply with its body as text. A refusal that is not UTF-8 (a proxy's
+ * error page) is read as Latin-1, so its status is not lost.
+ *
+ * @param r {http.BytesResponse} the reply
+ * @param what {string} the request, for the error message
+ * @return {http.Response} the reply
+ * @throws {VmwareError} kind `"vmware"` for a 2xx reply that is not UTF-8
+ */
+func textReply(r as http.BytesResponse, what as string) {
+    def body as string init "";
+    try {
+        $body = encoding.decode("utf-8", $r.body);
+    } catch (e) {
+        if ($r.status >= 200 and $r.status < 300) {
+            fail($what + ": the reply is not UTF-8");
+        }
+        $body = encoding.decode("iso-8859-1", $r.body);
+    }
+    return http.Response{
+        status: $r.status,
+        statusText: $r.statusText,
+        headers: $r.headers,
+        body: $body
+    };
 }
 
 /**
@@ -720,6 +799,10 @@ func decodeReply(r as http.Response, what as string) {
     try {
         return json.decode($r.body);
     } catch (e) {
+        # the decoder's nesting and node caps are reached caps
+        if ($e.kind == "limit" or $e.kind == "cancelled") {
+            failTransport($what, $e);
+        }
         fail($what + ": the reply is not JSON");
     }
 }
@@ -737,6 +820,7 @@ func getMany(c as Client, paths as list of string) {
     if (len($paths) == 0) {
         return $out;
     }
+    checkUrl($c.url);
     for (def path in $paths) {
         ensurePath($path);
     }
@@ -978,7 +1062,7 @@ func field(v as json.Value, ptr as string) {
     if ($kind == "string") {
         return json.asString($v, $ptr);
     } elseif ($kind == "int") {
-        return convert.toString(json.asInt($v, $ptr));
+        return json.encode(json.get($v, $ptr));
     }
     return "";
 }
@@ -993,11 +1077,31 @@ func field(v as json.Value, ptr as string) {
 func number(v as json.Value, ptr as string) {
     def kind as string init kindAt($v, $ptr);
     if ($kind == "int") {
-        return json.asInt($v, $ptr);
+        return whole($v, $ptr);
     } elseif ($kind == "float") {
-        return math.trunc(json.asFloat($v, $ptr));
+        return whole($v, $ptr);
     }
     return 0;
+}
+
+/**
+ * Read a number as an int.
+ *
+ * @param v {json.Value} the document
+ * @param ptr {string} the pointer to an int or float
+ * @return {int} the number, truncated
+ * @throws {VmwareError} kind `"vmware"` when it does not fit an int
+ */
+func whole(v as json.Value, ptr as string) {
+    try {
+        if (json.typeOf($v, $ptr) == "int") {
+            return json.asInt($v, $ptr);
+        }
+        return math.trunc(json.asFloat($v, $ptr));
+    } catch (e) {
+        fail("the reply's number at " + $ptr + " does not fit an int: " +
+            json.encode(json.get($v, $ptr)));
+    }
 }
 
 /**
@@ -2397,7 +2501,7 @@ export func runInGuest(
     if (json.typeOf($reply) != "int") {
         fail("runInGuest returned no process id");
     }
-    return json.asInt($reply);
+    return whole($reply, "");
 }
 
 /**
