@@ -25,7 +25,7 @@ def vm as string init $t.result;
 ```
 
 `waitTask` asks once a second (`vmware.withPollInterval` changes it) and
-throws when its timeout runs out; a failed task does not throw, so check
+throws when its timeout (0 for ever, never negative) runs out; a failed task does not throw, so check
 `status`. A 5xx answer, a timeout or a connection that never reached vCenter™
 (a `net.NetError` with `sent` false) during the wait is retried, up to
 `MAX_POLL_FAILURES` (5) in a row; a 4xx answer, such as an ended session, or

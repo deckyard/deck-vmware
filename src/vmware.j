@@ -451,14 +451,14 @@ func failStatus(message as string, status as int) {
 # "timeout", a reply cut short "closed", a cancelled task "cancelled") keep
 # their kind, anything else is a VmwareError; the message is
 # `vmware: <verb> <path>: <cause>` either way. A net.NetError never gets here:
-# the callers pass kind "net" on first, as a struct is not accepted where
-# `Error` is declared.
-func failTransport(what as string, e as Error) {
-    if ($e.kind == "limit" or $e.kind == "timeout" or $e.kind == "closed" or
-        $e.kind == "cancelled") {
-        throw Error{kind: $e.kind, message: "vmware: " + $what + ": " + $e.message};
+# the callers pass kind "net" on first. It takes the kind and message rather
+# than the caught value, which may be a struct of the `http` module or a plain
+# Error.
+func failTransport(what as string, kind as string, message as string) {
+    if ($kind == "limit" or $kind == "timeout" or $kind == "closed" or $kind == "cancelled") {
+        throw Error{kind: $kind, message: "vmware: " + $what + ": " + $message};
     }
-    fail($what + ": " + $e.message);
+    fail($what + ": " + $message);
 }
 
 /**
@@ -750,7 +750,7 @@ func send(
         if ($e.kind == "net") {
             throw $e;
         }
-        failTransport($method + " " + $path, $e);
+        failTransport($method + " " + $path, $e.kind, $e.message);
     }
     return decodeReply(textReply($r, $method + " " + $path), $method + " " + $path);
 }
@@ -801,7 +801,7 @@ func decodeReply(r as http.Response, what as string) {
     } catch (e) {
         # the decoder's nesting and node caps are reached caps
         if ($e.kind == "limit" or $e.kind == "cancelled") {
-            failTransport($what, $e);
+            failTransport($what, $e.kind, $e.message);
         }
         fail($what + ": the reply is not JSON");
     }
@@ -839,7 +839,7 @@ func getMany(c as Client, paths as list of string) {
         if ($e.kind == "net") {
             throw $e;
         }
-        failTransport("GET " + $paths[0], $e);
+        failTransport("GET " + $paths[0], $e.kind, $e.message);
     }
     for (def path in $paths) {
         def ex as http.Exchange;
@@ -850,7 +850,7 @@ func getMany(c as Client, paths as list of string) {
             if ($e.kind == "net") {
                 throw $e;
             }
-            failTransport("GET " + $path, $e);
+            failTransport("GET " + $path, $e.kind, $e.message);
         }
         $s = $ex.session;
         try {
@@ -1738,13 +1738,23 @@ export func startTask(c as Client, method as string, path as string, body as jso
     return idOf(call($c, $method, taskPath($path), $body), "startTask");
 }
 
+/** The states a task can be in. */
+def const TASK_STATES as list of string init [
+    "PENDING",
+    "RUNNING",
+    "BLOCKED",
+    "SUCCEEDED",
+    "FAILED"
+];
+
 /**
  * Where a task stands.
  *
  * @param c {Client} the client
  * @param id {string} the task id
  * @return {Task} the task
- * @throws {VmwareError} kind `"vmware"` as `call`
+ * @throws {VmwareError} kind `"vmware"` as `call`, or for a reply without one of the five states
+ *   or with a progress that is out of range
  */
 export func taskStatus(c as Client, id as string) as Task {
     def d as json.Value init get($c, "/api/cis/tasks/" + segment($id));
@@ -1756,9 +1766,17 @@ export func taskStatus(c as Client, id as string) as Task {
         result: "",
         error: ""
     };
+    if (not lists.contains(TASK_STATES, $t.status)) {
+        fail("task " + $id + ": the reply has no known status");
+    }
     def total as int init number($d, "/progress/total");
     if ($total > 0) {
-        $t.progress = number($d, "/progress/completed") * 100 // $total;
+        def completed as int init number($d, "/progress/completed");
+        if ($completed < 0 or $completed > math.MAX_INT // 100) {
+            fail("task " + $id + ": the reply's progress is out of range: " +
+                convert.toString($completed));
+        }
+        $t.progress = $completed * 100 // $total;
     }
     def kind as string init kindAt($d, "/result");
     if ($kind == "string") {
@@ -1776,6 +1794,18 @@ export func taskStatus(c as Client, id as string) as Task {
 }
 
 /**
+ * Refuse a negative wait, which would never end.
+ *
+ * @param timeoutMs {int} how long to wait; 0 for ever
+ * @throws {VmwareError} kind `"vmware"` when it is negative
+ */
+func checkWait(timeoutMs as int) {
+    if ($timeoutMs < 0) {
+        fail("the wait must be 0 (for ever) or more, got " + convert.toString($timeoutMs) + " ms");
+    }
+}
+
+/**
  * Wait until a task ends, asking every `pollMs`; a 5xx answer, a timeout
  * or a connection that never reached vCenter (a `net.NetError` with `sent`
  * false) is retried (see `withPollInterval`).
@@ -1784,7 +1814,7 @@ export func taskStatus(c as Client, id as string) as Task {
  * @param id {string} the task id
  * @param timeoutMs {int} how long to wait; 0 waits for ever
  * @return {Task} the ended task; it worked when `status` is `SUCCEEDED`
- * @throws {VmwareError} kind `"vmware"` when the time runs out, after
+ * @throws {VmwareError} kind `"vmware"` for a negative `timeoutMs`, when the time runs out, after
  *   `MAX_POLL_FAILURES` failed checks in a row, or on a 4xx answer
  * @throws {net.NetError} kind `"net"` after `MAX_POLL_FAILURES` refused
  *   checks in a row, or at once for a request that was sent (a reset)
@@ -1792,6 +1822,7 @@ export func taskStatus(c as Client, id as string) as Task {
  *   that got no answer in time
  */
 export func waitTask(c as Client, id as string, timeoutMs as int) as Task {
+    checkWait($timeoutMs);
     def started as time.Time init time.now();
     def failures as int init 0;
     def last as string init "PENDING";
@@ -2513,7 +2544,7 @@ export func runInGuest(
  * @param creds {GuestCredentials} the guest account
  * @param pid {int} the process id, from `runInGuest`
  * @return {GuestProcess} the process
- * @throws {VmwareError} kind `"vmware"` as `call`
+ * @throws {VmwareError} kind `"vmware"` as `call`, or for a reply that describes no process
  */
 export func guestProcess(
     c as Client,
@@ -2526,6 +2557,9 @@ export func guestProcess(
         $c,
         $path,
         json.set(json.map(), "/credentials", credentialsJson($creds)));
+    if (kindAt($d, "/name") != "string") {
+        fail("guest process " + convert.toString($pid) + ": the reply describes no process");
+    }
     def finished as bool init kindAt($d, "/finished") == "string";
     return GuestProcess{pid: $pid, finished: $finished, exitCode: number($d, "/exit_code")};
 }
@@ -2541,7 +2575,7 @@ export func guestProcess(
  * @param pid {int} the process id
  * @param timeoutMs {int} how long to wait; 0 waits for ever
  * @return {GuestProcess} the finished process
- * @throws {VmwareError} kind `"vmware"` when the time runs out, after
+ * @throws {VmwareError} kind `"vmware"` for a negative `timeoutMs`, when the time runs out, after
  *   `MAX_POLL_FAILURES` failed checks in a row, or on a 4xx answer
  * @throws {net.NetError} kind `"net"` after `MAX_POLL_FAILURES` refused
  *   checks in a row, or at once for a request that was sent (a reset)
@@ -2554,6 +2588,7 @@ export func waitGuestProcess(
     creds as GuestCredentials,
     pid as int,
     timeoutMs as int) as GuestProcess {
+    checkWait($timeoutMs);
     def started as time.Time init time.now();
     def failures as int init 0;
     while (true) {

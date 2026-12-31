@@ -55,7 +55,9 @@ Not in scope:
   `MAX_POLL_FAILURES` (5) consecutive 5xx answers, timeouts or connections
   that never reached vCenter (a `net.NetError` with `sent` false), but never
   a 4xx (an ended session does not heal by waiting) nor a connection reset
-  after the request went out.
+  after the request went out. A reply the deck cannot use (no known task
+  state, a progress out of range, no process) counts as a failed check, and a
+  negative wait is refused.
 - **Sibling of `@deckyard/proxmox`.** Same builder pattern, path checks, JSON
   readers, task waits and fake-server overlay, so a fix in one usually
   applies to the other.
@@ -98,7 +100,7 @@ Not in scope:
 
 ## Testing and validation
 
-- `src/vmware_test.j` (39 tests) is a white-box overlay against a loopback
+- `src/vmware_test.j` (41 tests) is a white-box overlay against a loopback
   fake built on `httpd`: one canned reply per request, with each request's
   method, path, query, authorization, session header, content type and body
   recorded. An unreachable server is `127.0.0.1:1`.

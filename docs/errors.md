@@ -7,7 +7,8 @@ answered as a field (0 when there was no answer):
 
 - a refused request: `vmware: POST /api/vcenter/vm/vm-42/power: HTTP 400 ALREADY_IN_DESIRED_STATE: Virtual machine is already powered on.`
   The error type and message are vSphere's own.
-- a reply that is not JSON, a login without a session id, an empty object
+- a reply that is not JSON or that `http` cannot read, a task without a known
+  state, a login without a session id, an empty object
   id, an API path that could leave the host, a name that matches no VM or
   several.
 

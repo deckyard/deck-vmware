@@ -1072,20 +1072,124 @@ func testLocalFailuresAndCaps() {
         testing.assertEqual($e.status, 0);
     }
     try {
-        failTransport(
-            "GET /api",
-            Error{kind: "limit", message: "http: response body exceeds 10 bytes"});
+        failTransport("GET /api", "limit", "http: response body exceeds 10 bytes");
         missed("failTransport did not throw");
     } catch (e) {
         testing.assertEqual($e.kind, "limit");
         testing.assertEqual($e.message, "vmware: GET /api: http: response body exceeds 10 bytes");
     }
+}
+
+/**
+ * Serve a loopback listener with a reply `http` cannot read, until the
+ * listener is closed.
+ *
+ * @param l {net.Listener} the listener
+ * @return {task of int} the server task; it returns the connections served
+ */
+func serveMalformed(l as net.Listener) {
+    return spawn {
+        def served as int init 0;
+        while (true) {
+            def conn as net.Conn;
+            try {
+                $conn = net.accept($l);
+            } catch (e) {
+                return $served;
+            }
+            $served = $served + 1;
+            net.readBytes($conn, 65536);
+            net.writeBytes(
+                $conn,
+                encoding.encode("utf-8", "HTTP/1.1 200 OK\r\nContent-Length: abc\r\n\r\n"));
+            net.close($conn);
+        }
+        return $served;
+    };
+}
+
+# What `http` refuses or cannot read (a malformed reply, a bad option, a bad
+# header value) is a VmwareError with status 0, not an interpreter fault, for a
+# single request and for the kept-alive detail fetches.
+func testAnHttpFailureIsAVmwareError() {
+    def l as net.Listener init net.listen("127.0.0.1:0");
+    def t as task of int init serveMalformed($l);
+    def c as Client init withTimeout(sessionClientFor("http://" + net.address($l)), 2000);
+    for (def bad in [$c, withTimeout($c, -1), withSession($c, "b00db39f\r\nx")]) {
+        for (def batch in [false, true]) {
+            try {
+                if ($batch) {
+                    getMany($bad, ["/api/vcenter/vm"]);
+                } else {
+                    get($bad, "/api/vcenter/vm");
+                }
+                missed("an unusable exchange passed");
+            } catch (e) {
+                testing.assertEqual($e.kind, ERROR_KIND);
+                testing.assertEqual($e.status, 0);
+                testing.assertContains($e.message, "vmware: GET /api/vcenter/vm: ");
+                testing.assertFalse(strings.contains($e.message, "b00db39f"));
+            }
+        }
+    }
+    net.close($l);
+    task.wait($t);
+}
+
+/**
+ * Wait on replies that are all the same unusable one, and check that the
+ * wait ends after `MAX_POLL_FAILURES` of them.
+ *
+ * @param body {string} the reply's body
+ * @param guest {bool} wait for a guest process instead of a task
+ * @param want {string} what the message holds
+ */
+func waitOnUnusable(body as string, guest as bool, want as string) {
+    def replies as list of Reply init [];
+    for (def i in 0..MAX_POLL_FAILURES) {
+        $replies[] = ok($body);
+    }
+    def f as Fake init fake($replies);
+    def c as Client init withPollInterval(sessionClient($f), 1);
     try {
-        failTransport("GET /api", Error{kind: "http", message: "malformed status line"});
-        missed("failTransport did not throw");
+        if ($guest) {
+            waitGuestProcess($c, "vm-42", rootLogin(), 7, 2000);
+        } else {
+            waitTask($c, "task-1", 2000);
+        }
+        missed($body);
     } catch (e) {
         testing.assertEqual($e.kind, ERROR_KIND);
         testing.assertEqual($e.status, 0);
+        testing.assertContains($e.message, $want);
+    }
+    testing.assertEqual(len(finish($f)), MAX_POLL_FAILURES);
+}
+
+# A reply that is no task or process is one the deck cannot use, asked again
+# up to the limit, not work still running.
+func testWaitingNeedsAUsableReply() {
+    for (def body in ["[]", "null", '{}', '{"status":"DONE"}']) {
+        waitOnUnusable($body, false, "the reply has no known status");
+    }
+    waitOnUnusable(
+        '{"status":"RUNNING","progress":{"total":100,"completed":9000000000000000000}}',
+        false,
+        "progress is out of range");
+    waitOnUnusable("[]", true, "the reply describes no process");
+    for (def guest in [false, true]) {
+        try {
+            if ($guest) {
+                waitGuestProcess(sessionClientFor("https://vc"), "vm-42", rootLogin(), 7, -1);
+            } else {
+                waitTask(sessionClientFor("https://vc"), "task-1", -1);
+            }
+            missed("a negative wait passed");
+        } catch (e) {
+            testing.assertEqual(
+                $e.message,
+                "vmware: the wait must be 0 (for ever) or more, got -1 ms");
+        }
     }
 }
 
